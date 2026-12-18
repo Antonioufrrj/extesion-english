@@ -37,6 +37,31 @@ log = logging.getLogger(__name__)
 app = Flask(__name__)
 CORS(app, origins=["*"])
 
+
+@app.after_request
+def add_private_network_header(response):
+    """
+    Required for Chrome's Private Network Access policy.
+    Allows HTTPS pages (youtube.com) to fetch from localhost.
+    https://developer.chrome.com/blog/private-network-access-update
+    """
+    response.headers["Access-Control-Allow-Private-Network"] = "true"
+    response.headers["Access-Control-Allow-Origin"] = "*"
+    return response
+
+
+@app.route("/", methods=["OPTIONS"])
+@app.route("/transcript", methods=["OPTIONS"])
+@app.route("/health", methods=["OPTIONS"])
+def handle_preflight():
+    """Handle CORS preflight requests including Private Network Access preflight."""
+    response = app.make_default_options_response()
+    response.headers["Access-Control-Allow-Private-Network"] = "true"
+    response.headers["Access-Control-Allow-Origin"] = "*"
+    response.headers["Access-Control-Allow-Methods"] = "GET, OPTIONS"
+    response.headers["Access-Control-Allow-Headers"] = "Content-Type"
+    return response
+
 # ── Cache em memória ───────────────────────────────────────────────────────────
 # Evita requisições repetidas ao YouTube para o mesmo vídeo.
 _cache: dict = {}

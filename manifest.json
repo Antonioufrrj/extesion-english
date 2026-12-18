@@ -10,9 +10,9 @@
       "css": ["style.css"]
     }
   ],
-  "permissions": ["storage"],
+  "permissions": ["storage", "privateNetworkAccess"],
   "host_permissions": [
-    "https://www.youtube.com/*"
+    "http://localhost:5000/*"
   ],
   "web_accessible_resources": [
     {

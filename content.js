@@ -34,8 +34,13 @@ function setWordColor(word, state) {
 function normalizeWord(token) {
     return token
         .toLowerCase()
-        .replace(/^[^a-záàâãéèêíïóôõöúüçñ\w]+/i, "")
-        .replace(/[^a-záàâãéèêíïóôõöúüçñ\w]+$/i, "");
+        // Remove curly/smart quotes, straight quotes, backticks at start/end
+        .replace(/^[\u2018\u2019\u201c\u201d\u0060"']+/, "")
+        .replace(/[\u2018\u2019\u201c\u201d\u0060"']+$/, "")
+        // Remove any remaining leading/trailing non-letter, non-digit characters
+        // but keep internal apostrophes (contractions like "can't", "it's")
+        .replace(/^[^a-záàâãéèêíïóôõöúüçña-z0-9]+/i, "")
+        .replace(/[^a-záàâãéèêíïóôõöúüçña-z0-9]+$/i, "");
 }
 
 /* =============== FREQ STORE =============== */
@@ -44,8 +49,10 @@ let freqWriteTimer = null;
 const freqPendingWrite = new Map();
 
 function trackWordFrequency(word) {
-    const w = word.toLowerCase();
-    if (w.length < 2 || /^[^a-záàâãéèêíïóôõöúüçñ]+$/i.test(w)) return;
+    const w = normalizeWord(word);
+    if (w.length < 2) return;
+    // Reject tokens that are purely non-alphabetic (numbers, symbols, etc.)
+    if (!/[a-záàâãéèêíïóôõöúüçñ]/i.test(w)) return;
     if (colorCache.get(w) === "green") return;
 
     const current = freqCache.get(w) || 0;
@@ -179,7 +186,8 @@ function importSavedWords(jsonText) {
         if (data.colors) {
             Object.entries(data.colors).forEach(([word, state]) => {
                 if (state === "green" || state === "yellow") {
-                    const w = word.toLowerCase();
+                    const w = normalizeWord(word);
+                    if (w.length < 1) return;
                     batch["lr_color_" + w] = state; colorCache.set(w, state); colorCount++;
                 }
             });
@@ -187,20 +195,95 @@ function importSavedWords(jsonText) {
         if (data.frequencies) {
             Object.entries(data.frequencies).forEach(([word, count]) => {
                 if (typeof count === "number" && count > 0) {
-                    const w = word.toLowerCase();
+                    const w = normalizeWord(word);
+                    if (w.length < 1 || !/[a-záàâãéèêíïóôõöúüçñ]/i.test(w)) return;
                     const merged = Math.max(freqCache.get(w) || 0, count);
                     batch["lr_freq_" + w] = merged; freqCache.set(w, merged); freqCount++;
                 }
             });
         }
         chrome.storage.local.set(batch, function() {
-            const panel = document.getElementById("lr-side-panel");
+            const panel = document.getElementById("lr-player-panel");
             if (panel && panel.style.display !== "none") renderSavedWords();
             alert(`Importado!\n${colorCount} cores · ${freqCount} frequências`);
         });
     } catch (e) { alert("Erro ao importar: " + e.message); }
 }
 
+/* =============== CRIAR PAINEL DO PLAYER =============== */
+
+function createPlayerPanel() {
+    if (document.getElementById("lr-player-panel")) return;
+
+    // ── Painel principal ──────────────────────────────────────────────────────
+    const panel = document.createElement("div");
+    panel.id = "lr-player-panel";
+    panel.style.cssText = [
+        "position: fixed",
+        "left: 0",
+        "right: 0",
+        "bottom: 0",
+        "height: 40vh",
+        "background: #111",
+        "color: white",
+        "font-family: Arial, sans-serif",
+        "z-index: 999999",
+        "display: none",
+        "flex-direction: column",
+        "border-top: 2px solid #333",
+    ].join(";");
+
+    panel.innerHTML = `
+        <div id="lr-tabs" style="display:flex;border-bottom:2px solid #333;flex-shrink:0;">
+            <button class="lr-tab lr-tab-active" data-tab="legendas">Legendas</button>
+            <button class="lr-tab" data-tab="salvas">Palavras Salvas</button>
+        </div>
+        <div id="lr-panel-legendas" class="lr-panel" style="flex:1;overflow-y:auto;padding:14px;display:block;">
+            <div id="lr-transcript-status"></div>
+            <div id="lr-text"></div>
+        </div>
+        <div id="lr-panel-salvas" class="lr-panel" style="flex:1;overflow-y:auto;padding:14px;display:none;">
+            <div id="lr-saved-actions">
+                <button id="lr-export-btn" title="Exportar palavras salvas como JSON">&#11015; Exportar</button>
+                <button id="lr-import-btn" title="Importar palavras salvas de um arquivo JSON">&#11014; Importar</button>
+                <button id="lr-analytics-btn" title="Abrir página de análise de progresso">&#128202; Análise</button>
+                <input type="file" id="lr-import-file" accept=".json" style="display:none;">
+            </div>
+            <div id="lr-saved-words"></div>
+        </div>
+    `;
+
+    document.body.appendChild(panel);
+
+    // ── Tabs ──────────────────────────────────────────────────────────────────
+    panel.querySelectorAll(".lr-tab").forEach(tab => {
+        tab.onclick = () => {
+            panel.querySelectorAll(".lr-tab").forEach(t => t.classList.remove("lr-tab-active"));
+            tab.classList.add("lr-tab-active");
+            const target = tab.dataset.tab;
+            document.getElementById("lr-panel-legendas").style.display = target === "legendas" ? "block" : "none";
+            document.getElementById("lr-panel-salvas").style.display   = target === "salvas"   ? "block" : "none";
+            if (target === "salvas") renderSavedWords();
+        };
+    });
+
+    // ── Export / Import / Analytics ───────────────────────────────────────────
+    panel.querySelector("#lr-export-btn").onclick = exportSavedWords;
+
+    const importFile = panel.querySelector("#lr-import-file");
+    panel.querySelector("#lr-import-btn").onclick = () => importFile.click();
+    importFile.onchange = (e) => {
+        const file = e.target.files[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = (ev) => { importSavedWords(ev.target.result); importFile.value = ""; };
+        reader.readAsText(file);
+    };
+
+    panel.querySelector("#lr-analytics-btn").onclick = () => {
+        window.open(chrome.runtime.getURL("analytics.html"), "_blank");
+    };
+}
 
 function renderSavedWords() {
     const container = document.getElementById("lr-saved-words");
@@ -266,9 +349,10 @@ function cycleWordColor(el, event) {
 let transcriptLines   = [];
 let activeLineIndex   = -1;
 let transcriptSyncTimer = null;
+let transcriptLoaded  = false;
 
 // Grupos de linhas para a legenda do vídeo (linhas próximas agrupadas)
-// Cada grupo: { start, end, lines[] }
+// Cada grupo: { start, end, text, lineIndices[] }
 let captionGroups = [];
 
 const TRANSCRIPT_SERVER = "http://localhost:5000";
@@ -293,7 +377,8 @@ function buildCaptionGroups() {
     let group = {
         start: transcriptLines[0].start,
         end:   transcriptLines[0].start + (transcriptLines[0].dur || 2),
-        lines: [transcriptLines[0].text]
+        lines: [transcriptLines[0].text],
+        lineIndices: [0]
     };
 
     for (let i = 1; i < transcriptLines.length; i++) {
@@ -311,12 +396,14 @@ function buildCaptionGroups() {
         if (canMerge) {
             group.end  = curr.start + (curr.dur || 2);
             group.lines.push(curr.text);
+            group.lineIndices.push(i);
         } else {
             captionGroups.push(group);
             group = {
                 start: curr.start,
                 end:   curr.start + (curr.dur || 2),
-                lines: [curr.text]
+                lines: [curr.text],
+                lineIndices: [i]
             };
         }
     }
@@ -343,7 +430,10 @@ async function loadFullTranscript() {
         if (status) { status.textContent = ""; status.style.display = "none"; }
         if (transcriptLines.length === 0) return;
 
-        // Renderizar painel com toda a transcrição        renderTranscript();
+        transcriptLoaded = true;
+
+        // Renderizar painel com toda a transcrição
+        renderTranscript();
         startTranscriptSync();
 
         // Agrupar linhas próximas para a legenda do vídeo
@@ -496,7 +586,13 @@ function hideYouTubeCaptions() {
     if (document.getElementById("lr-hide-captions-style")) return;
     const style = document.createElement("style");
     style.id = "lr-hide-captions-style";
-    style.textContent = `.ytp-caption-window-container { display: none !important; }`;
+    // Use visibility:hidden instead of display:none to avoid breaking the YouTube
+    // player internals that depend on .ytp-caption-window-container being in layout.
+    // Only hide the actual caption segments, not the container itself.
+    style.textContent = `.ytp-caption-window-container .ytp-caption-window-bottom,
+        .ytp-caption-window-container .ytp-caption-window-top {
+            visibility: hidden !important;
+        }`;
     document.head.appendChild(style);
 }
 
@@ -857,6 +953,7 @@ function onVideoNavigate() {
     transcriptLines = [];
     captionGroups = [];
     activeLineIndex = -1;
+    transcriptLoaded = false;
     customCaptionIndex = -1;
 
     if (transcriptSyncTimer) { clearInterval(transcriptSyncTimer); transcriptSyncTimer = null; }
@@ -868,7 +965,8 @@ function onVideoNavigate() {
     const box = document.getElementById("lr-custom-caption");
     if (box) { box.innerHTML = ""; box.style.display = "none"; }
 
-    // Restaurar legendas do YouTube enquanto carrega
+    // Restore YouTube captions while the new transcript loads.
+    // Removing the style re-enables the native caption windows.
     const hideStyle = document.getElementById("lr-hide-captions-style");
     if (hideStyle) hideStyle.remove();
 
